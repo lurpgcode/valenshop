@@ -17,7 +17,7 @@
     "variants": [
       {
         "id": "tg-live-vlcaballeros-grp-14376341323495889-v1",
-        "name": "Modelo publicado",
+        "name": "Modelo / Color #1",
         "size": "Al mayor desde $25",
         "colorHex": "#C84B78",
         "stock": 4,
@@ -69,31 +69,5 @@
     "active": true,
     "sourceChannel": "@Vlcaballeros",
     "createdAt": "2026-12-12T02:31:05.000Z"
-  },
-  {
-    "id": "tg-live-vlcaballeros-487",
-    "name": "Relojes poedagar",
-    "category": "Accesorios de Caballero",
-    "description": "Relojes poedagar \nD:30$ bcv\nM:25$ bcv\n\ndivisa\nD:25$ divisa\nM:22$ divisa",
-    "basePrice": 30,
-    "wholesalePrice": 25,
-    "images": [
-      "/stock/telegram-live/vlcaballeros-487.jpg"
-    ],
-    "variants": [
-      {
-        "id": "tg-live-vlcaballeros-487-v1",
-        "name": "Modelo publicado",
-        "size": "Al mayor desde $25",
-        "colorHex": "#C84B78",
-        "stock": 4,
-        "image": "/stock/telegram-live/vlcaballeros-487.jpg"
-      }
-    ],
-    "badge": "Mayor $25",
-    "featured": true,
-    "active": true,
-    "sourceChannel": "@Vlcaballeros",
-    "createdAt": "2026-12-12T02:04:28.000Z"
   }
 ]

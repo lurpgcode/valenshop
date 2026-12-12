@@ -127,12 +127,52 @@ async function downloadTelegramFile(fileId, prefix, fallbackExt) {
   return `/stock/telegram-live/${filename}`;
 }
 
-function upsertProductInList(list, incoming) {
+function normalizeComparableTitle(name) {
+  return (name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSimilarProductName(a, b) {
+  const na = normalizeComparableTitle(a);
+  const nb = normalizeComparableTitle(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const wordsA = na.split(' ').filter((w) => w.length >= 3);
+  const wordsB = nb.split(' ').filter((w) => w.length >= 3);
+  if (wordsA.length === 0 || wordsB.length === 0) return false;
+  // Catch typos like "poedagar" vs "podeagar" when sharing main word + same first 2 chars
+  const shared = wordsA.filter((wa) =>
+    wordsB.some((wb) => wb === wa || (wa.slice(0, 2) === wb.slice(0, 2) && Math.abs(wa.length - wb.length) <= 1))
+  );
+  return shared.length >= Math.min(wordsA.length, wordsB.length);
+}
+
+function upsertProductInList(list, incoming, draftState) {
   const idx = list.findIndex((p) => p.id === incoming.id);
   if (idx >= 0) {
     const next = [...list];
     next[idx] = incoming;
     return next;
+  }
+  // Auto-deduplicate if the owner deleted an older post in the same channel and re-uploaded the same product
+  const dupIdx = list.findIndex(
+    (p) =>
+      p.category === incoming.category &&
+      p.sourceChannel === incoming.sourceChannel &&
+      isSimilarProductName(p.name, incoming.name)
+  );
+  if (dupIdx >= 0) {
+    const oldId = list[dupIdx].id;
+    if (draftState && oldId && !draftState.hiddenIds.includes(oldId)) {
+      draftState.hiddenIds.push(oldId);
+    }
+    const next = list.filter((_, i) => i !== dupIdx);
+    return [incoming, ...next];
   }
   return [incoming, ...list];
 }
@@ -171,7 +211,7 @@ async function handleChannelCommand(post, cmdText) {
     let liveProducts = loadJson(LIVE_JSON_PATH, []);
 
     for (const item of [...queued].reverse()) {
-      liveProducts = upsertProductInList(liveProducts, item);
+      liveProducts = upsertProductInList(liveProducts, item, draftState);
     }
 
     saveJson(LIVE_JSON_PATH, liveProducts);
@@ -191,7 +231,7 @@ async function handleChannelCommand(post, cmdText) {
     // Replace ONLY this category's products with the new batch, leaving other categories untouched!
     liveProducts = liveProducts.filter((p) => p.category !== category);
     for (const item of [...queued].reverse()) {
-      liveProducts = upsertProductInList(liveProducts, item);
+      liveProducts = upsertProductInList(liveProducts, item, draftState);
     }
 
     if (!draftState.replacedCategories.includes(category)) {
@@ -372,7 +412,7 @@ async function processChannelPost(post, isEdit = false) {
     };
   }
 
-  const nextList = upsertProductInList(targetList, updatedProduct);
+  const nextList = upsertProductInList(targetList, updatedProduct, draftState);
 
   if (mode === 'draft') {
     draftState.draftQueues[channelSlug] = nextList;

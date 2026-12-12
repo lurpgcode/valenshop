@@ -22,6 +22,10 @@ const envWhatsapp = import.meta.env.VITE_OFFICIAL_WHATSAPP_NUMBER as string | un
 const envInstagram = import.meta.env.VITE_OFFICIAL_INSTAGRAM as string | undefined;
 const envTiktok = import.meta.env.VITE_OFFICIAL_TIKTOK as string | undefined;
 const envAllowlist = import.meta.env.VITE_ALLOWED_WHATSAPP_NUMBERS as string | undefined;
+const envAdminPath = import.meta.env.VITE_ADMIN_PATH as string | undefined;
+const envDeviceKey = import.meta.env.VITE_ADMIN_DEVICE_KEY as string | undefined;
+const envDisableAdminInStorefront =
+  String(import.meta.env.VITE_DISABLE_ADMIN_PANEL || '').toLowerCase() === 'true';
 
 const primaryWhatsapp = normalizePhone(envWhatsapp || '584120487851');
 
@@ -30,15 +34,49 @@ const parsedAllowlist = (envAllowlist || `${primaryWhatsapp},584120557854`)
   .map((n) => normalizePhone(n))
   .filter((n) => /^58\d{10}$/.test(n));
 
+const normalizedAdminPath = (() => {
+  const raw = (envAdminPath || '/gestion-valen-privada').trim();
+  const prefixed = raw.startsWith('/') ? raw : `/${raw}`;
+  // Never allow predictable /admin path
+  return prefixed.toLowerCase() === '/admin' ? '/gestion-valen-privada' : prefixed;
+})();
+
 export const SECURITY_CONFIG = Object.freeze({
   officialWhatsappNumber: primaryWhatsapp,
   allowedWhatsappNumbers: Object.freeze(Array.from(new Set([primaryWhatsapp, ...parsedAllowlist]))),
   officialInstagramHandle: sanitizeHandle(envInstagram || '@valen.shop.vzla', '@valen.shop.vzla'),
   officialTiktokHandle: sanitizeHandle(envTiktok || '@valen.shop.vzla', '@valen.shop.vzla'),
+  adminSecretPath: normalizedAdminPath,
+  adminDeviceKey: (envDeviceKey || '').trim(),
+  disableAdminPanel: envDisableAdminInStorefront,
   isProduction: Boolean(import.meta.env.PROD),
   maxAdminLoginAttempts: 5,
   adminLockoutMs: 5 * 60 * 1000, // 5 minutos de bloqueo tras 5 intentos fallidos
 });
+
+const DEVICE_AUTH_STORAGE_KEY = 'valen_shop_authorized_device_v1';
+
+/**
+ * Checks if this browser/device is authorized when VITE_ADMIN_DEVICE_KEY is configured.
+ * Owner authorizes their own phone/PC once via ?device_key=<secret> on the private admin route.
+ */
+export function isAuthorizedAdminDevice(): boolean {
+  if (!SECURITY_CONFIG.adminDeviceKey) return true;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const provided = params.get('device_key');
+    if (provided && provided === SECURITY_CONFIG.adminDeviceKey) {
+      localStorage.setItem(DEVICE_AUTH_STORAGE_KEY, SECURITY_CONFIG.adminDeviceKey);
+      // Clean secret key out of URL bar immediately
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+      return true;
+    }
+    return localStorage.getItem(DEVICE_AUTH_STORAGE_KEY) === SECURITY_CONFIG.adminDeviceKey;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Guarantees that any WhatsApp checkout URL ALWAYS resolves to an allowlisted
