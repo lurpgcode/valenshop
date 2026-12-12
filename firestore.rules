@@ -1,0 +1,604 @@
+rules_version = '2';
+
+// =============================================================================
+// Valen Shop (valenshopweb) — Cloud Firestore Security Rules
+// =============================================================================
+//
+// Assumed Data Model / Modelo de Datos Asumido:
+//
+// 1. Collection: admins
+//    Document ID: {uid} (Firebase Auth UID del propietario autorizado)
+//    Provisioned ONLY manually via Firebase Console or Admin SDK (never via client).
+//    Fields:
+//      - role: string (required, must be 'owner')
+//      - email: string (optional)
+//      - displayName: string (optional)
+//      - createdAt: timestamp | string (optional)
+//
+// 2. Collection: store
+//    Document ID: 'config' (singleton de configuración pública del catálogo)
+//    NOTE: Must NEVER contain passwords, secrets, or admin credentials.
+//    Fields:
+//      - brandName: string (required, 1..80 chars)
+//      - brandSubtitle: string (optional, 0..120 chars)
+//      - tagline: string (optional, 0..400 chars)
+//      - location: string (optional, 0..200 chars)
+//      - pickupPoints: string (optional, 0..400 chars)
+//      - instagramHandle: string (optional, 0..60 chars)
+//      - tiktokHandle: string (optional, 0..60 chars)
+//      - whatsappNumber: string (optional, 0..25 chars, public official contact)
+//      - bcvRate: number (required, 0..1000000)
+//      - bcvAutoSync: bool (optional)
+//      - bcvLastUpdated: timestamp | ISO date string (optional, <= 64 chars)
+//      - showBsReference: bool (required)
+//      - heroImageUrl: string (optional, safe media URL / path / base64 image)
+//      - logoUrl: string (optional, safe media URL / path / base64 image)
+//      - categories: list<string> (required, 0..30 items, each <= 60 chars)
+//      - accessMode: string (required, 'direct_catalog' | 'simple_pin')
+//      - welcomeNote: string (optional, 0..600 chars)
+//      - updatedAt: timestamp | ISO date string (optional)
+//
+// 3. Collection: products
+//    Document ID: {productId}
+//    NOTE: Public storefront queries MUST filter `where('active', '==', true)`
+//    to match the `list` rule and keep hidden/draft products private.
+//    Fields:
+//      - id: string (optional, must match productId if present, 1..120 chars)
+//      - name: string (required, 1..160 chars)
+//      - category: string (required, 1..60 chars)
+//      - description: string (required, 0..3000 chars)
+//      - basePrice: number (required, > 0 && <= 10000)
+//      - wholesalePrice: number (optional, 0..10000)
+//      - images: list<string> (required, 0..12 safe media URLs)
+//      - videos: list<string> (optional, 0..8 safe media URLs)
+//      - variants: list<map> (required, 1..30 items; each with id, name, stock)
+//      - badge: string (optional, 0..80 chars)
+//      - featured: bool (optional)
+//      - active: bool (required; controls public visibility)
+//      - sourceChannel: string (optional, 0..80 chars)
+//      - createdAt: timestamp | ISO date string (optional, immutable once set)
+//      - updatedAt: timestamp | ISO date string (optional)
+//
+// 4. Collection: orders
+//    Document ID: {orderId}
+//    CONTAINS PII (clientName, clientPhone, clientEmail, notes, giftMessage).
+//    Readable, listable, updatable, and deletable ONLY by verified admins.
+//    Public storefront checkout may ONLY `create` with locked initial state.
+//    Fields:
+//      - id: string (optional, must match orderId if present, 1..80 chars)
+//      - orderNumber: string (required, 5..32 chars, immutable)
+//      - clientId: string (optional, 0..80 chars)
+//      - clientName: string (required, 2..120 chars, immutable)
+//      - clientEmail: string (optional, '' or valid email <= 120 chars)
+//      - clientPhone: string (required, 6..30 chars, immutable)
+//      - items: list<map> (required, 1..40 OrderItemSnapshot items, immutable)
+//      - totalUsd: number (required, > 0 && <= 50000, immutable)
+//      - totalBsEstimate: number (optional, >= 0 && <= 50000000000)
+//      - deliveryMethod: string (required, 2..120 chars)
+//      - paymentPreference: string (required, 2..80 chars)
+//      - isGift: bool (optional)
+//      - giftMessage: string (optional, 0..300 chars)
+//      - notes: string (optional, 0..500 chars)
+//      - status: string (required; MUST be 'sent_whatsapp' on create;
+//        admin may update to 'sent_whatsapp'|'confirmed'|'shipped'|'delivered'|'cancelled')
+//      - stockDeducted: bool (required; MUST be false on create)
+//      - createdAt: timestamp | ISO date string (required, immutable)
+//      - trackingCarrier: string (FORBIDDEN on client create; admin-only <= 80 chars)
+//      - trackingCode: string (FORBIDDEN on client create; admin-only <= 80 chars)
+//      - updatedAt: timestamp | ISO date string (FORBIDDEN on client create; admin-only)
+//
+// 5. Collection: orderTracking
+//    Document ID: {orderCode} (e.g., "VALEN-1001" — exact lookup only, NO listing)
+//    CONTAINS ZERO PII. Strictly restricted to non-sensitive tracking fields.
+//    Fields:
+//      - orderNumber: string (required, 5..32 chars, immutable)
+//      - status: string (required, valid OrderStatus)
+//      - trackingCarrier: string (optional, 0..80 chars)
+//      - trackingCode: string (optional, 0..80 chars)
+//      - updatedAt: timestamp | ISO date string (required)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions / Funciones Auxiliares
+    // =========================================================================
+
+    // Verifica que exista una sesión autenticada de Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verifica propiedad de un documento por UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Protege el campo uid en creación y actualización (patrón estándar)
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+             request.resource.data.uid == resource.data.uid;
+    }
+
+    // Verifica rol de propietario desde la colección admins/{uid}
+    // (aprovisionada exclusivamente desde Firebase Console o Admin SDK)
+    function isAdmin() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    // Restringe exactamente las claves permitidas en un documento
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Verifica que todas las claves requeridas estén presentes
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Garantiza que los campos inmutables no sean alterados durante un update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Valida string obligatorio con rango de longitud
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Valida string opcional (ausente, null o dentro del rango permitido)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    // Valida booleano opcional (ausente, null o bool)
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    // Valida número opcional dentro de un rango seguro
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // Valida formato de correo electrónico
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 120 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Valida Firestore Timestamp o fecha ISO 8601 acotada en longitud
+    function isValidDateOrTimestamp(val) {
+      return val is timestamp ||
+             (val is string &&
+              val.size() >= 10 &&
+              val.size() <= 64 &&
+              val.matches("^\\d{4}-\\d{2}-\\d{2}(T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})?)?$"));
+    }
+
+    function isValidOptionalDateOrTimestamp(data, field) {
+      return !(field in data) || data[field] == null || isValidDateOrTimestamp(data[field]);
+    }
+
+    // Valida URLs/rutas de medios seguras (bloquea javascript:, data:image/svg+xml y path traversal ..)
+    function isSafeMediaUrl(url) {
+      return url is string &&
+             (
+               (url.size() <= 300 &&
+                !url.matches(".*\\.\\..*") &&
+                url.matches("^/(images|stock)/[a-zA-Z0-9._%/-]+$")) ||
+               (url.size() <= 2048 && url.matches("^https://.+")) ||
+               (url.size() <= 350000 && url.matches("^data:image/(jpeg|jpg|png|webp);base64,.*"))
+             );
+    }
+
+    function isValidOptionalMediaUrl(data, field) {
+      return !(field in data) ||
+             data[field] == null ||
+             data[field] == '' ||
+             isSafeMediaUrl(data[field]);
+    }
+
+    // Estados válidos de pedidos en Valen Shop
+    function isValidOrderStatus(status) {
+      return status in ['sent_whatsapp', 'confirmed', 'shipped', 'delivered', 'cancelled'];
+    }
+
+    // =========================================================================
+    // Domain Validators / Validadores de Dominio (usados en create Y update)
+    // =========================================================================
+
+    // 1. Validador de configuración pública de la tienda (store/config)
+    function isValidStoreConfig(data) {
+      return hasOnlyAllowedFields(data, [
+               'brandName',
+               'brandSubtitle',
+               'tagline',
+               'location',
+               'pickupPoints',
+               'instagramHandle',
+               'tiktokHandle',
+               'whatsappNumber',
+               'bcvRate',
+               'bcvAutoSync',
+               'bcvLastUpdated',
+               'showBsReference',
+               'heroImageUrl',
+               'logoUrl',
+               'categories',
+               'accessMode',
+               'welcomeNote',
+               'updatedAt'
+             ]) &&
+             // Defensa en profundidad: jamás permitir credenciales en store/config
+             !('adminPassword' in data) &&
+             !('adminEmail' in data) &&
+             hasRequiredFields(data, [
+               'brandName',
+               'bcvRate',
+               'showBsReference',
+               'categories',
+               'accessMode'
+             ]) &&
+             isNonEmptyString(data.brandName, 1, 80) &&
+             isValidOptionalString(data, 'brandSubtitle', 0, 120) &&
+             isValidOptionalString(data, 'tagline', 0, 400) &&
+             isValidOptionalString(data, 'location', 0, 200) &&
+             isValidOptionalString(data, 'pickupPoints', 0, 400) &&
+             isValidOptionalString(data, 'instagramHandle', 0, 60) &&
+             isValidOptionalString(data, 'tiktokHandle', 0, 60) &&
+             isValidOptionalString(data, 'whatsappNumber', 0, 25) &&
+             data.bcvRate is number && data.bcvRate >= 0 && data.bcvRate <= 1000000 &&
+             isValidOptionalBool(data, 'bcvAutoSync') &&
+             isValidOptionalDateOrTimestamp(data, 'bcvLastUpdated') &&
+             data.showBsReference is bool &&
+             isValidOptionalMediaUrl(data, 'heroImageUrl') &&
+             isValidOptionalMediaUrl(data, 'logoUrl') &&
+             data.categories is list &&
+             data.categories.size() <= 30 &&
+             (data.categories.size() == 0 ||
+              (isNonEmptyString(data.categories[0], 1, 60) &&
+               isNonEmptyString(data.categories[data.categories.size() - 1], 1, 60))) &&
+             data.accessMode in ['direct_catalog', 'simple_pin'] &&
+             isValidOptionalString(data, 'welcomeNote', 0, 600) &&
+             isValidOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // 2. Validador de variante de producto
+    function isValidProductVariant(v) {
+      return v is map &&
+             hasOnlyAllowedFields(v, [
+               'id',
+               'name',
+               'size',
+               'colorHex',
+               'price',
+               'stock',
+               'image',
+               'video',
+               'sku'
+             ]) &&
+             hasRequiredFields(v, ['id', 'name', 'stock']) &&
+             isNonEmptyString(v.id, 1, 120) &&
+             isNonEmptyString(v.name, 1, 160) &&
+             isValidOptionalString(v, 'size', 0, 160) &&
+             isValidOptionalString(v, 'colorHex', 0, 20) &&
+             isValidOptionalNumber(v, 'price', 0.01, 10000) &&
+             v.stock is number && v.stock >= 0 && v.stock <= 100000 &&
+             isValidOptionalMediaUrl(v, 'image') &&
+             isValidOptionalMediaUrl(v, 'video') &&
+             isValidOptionalString(v, 'sku', 0, 60);
+    }
+
+    // 3. Validador de producto (products/{productId})
+    function isValidProduct(data, productId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'name',
+               'category',
+               'description',
+               'basePrice',
+               'wholesalePrice',
+               'images',
+               'videos',
+               'variants',
+               'badge',
+               'featured',
+               'active',
+               'sourceChannel',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(data, [
+               'name',
+               'category',
+               'description',
+               'basePrice',
+               'images',
+               'variants',
+               'active'
+             ]) &&
+             (!('id' in data) || (isNonEmptyString(data.id, 1, 120) && data.id == productId)) &&
+             isNonEmptyString(data.name, 1, 160) &&
+             isNonEmptyString(data.category, 1, 60) &&
+             data.description is string && data.description.size() <= 3000 &&
+             data.basePrice is number && data.basePrice > 0 && data.basePrice <= 10000 &&
+             isValidOptionalNumber(data, 'wholesalePrice', 0, 10000) &&
+             data.images is list &&
+             data.images.size() <= 12 &&
+             (data.images.size() == 0 ||
+              (isSafeMediaUrl(data.images[0]) &&
+               isSafeMediaUrl(data.images[data.images.size() - 1]))) &&
+             (!('videos' in data) ||
+              data.videos == null ||
+              (data.videos is list &&
+               data.videos.size() <= 8 &&
+               (data.videos.size() == 0 ||
+                (isSafeMediaUrl(data.videos[0]) &&
+                 isSafeMediaUrl(data.videos[data.videos.size() - 1]))))) &&
+             data.variants is list &&
+             data.variants.size() >= 1 &&
+             data.variants.size() <= 30 &&
+             isValidProductVariant(data.variants[0]) &&
+             isValidProductVariant(data.variants[data.variants.size() - 1]) &&
+             isValidOptionalString(data, 'badge', 0, 80) &&
+             isValidOptionalBool(data, 'featured') &&
+             data.active is bool &&
+             isValidOptionalString(data, 'sourceChannel', 0, 80) &&
+             isValidOptionalDateOrTimestamp(data, 'createdAt') &&
+             isValidOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // 4. Validador de ítem dentro de una orden (OrderItemSnapshot)
+    function isValidOrderItem(item) {
+      return item is map &&
+             hasOnlyAllowedFields(item, [
+               'productId',
+               'productName',
+               'variantId',
+               'variantName',
+               'unitPrice',
+               'quantity',
+               'subtotal',
+               'image'
+             ]) &&
+             hasRequiredFields(item, [
+               'productId',
+               'productName',
+               'variantId',
+               'variantName',
+               'unitPrice',
+               'quantity',
+               'subtotal'
+             ]) &&
+             isNonEmptyString(item.productId, 1, 120) &&
+             isNonEmptyString(item.productName, 1, 160) &&
+             isNonEmptyString(item.variantId, 1, 120) &&
+             isNonEmptyString(item.variantName, 1, 160) &&
+             item.unitPrice is number && item.unitPrice > 0 && item.unitPrice <= 10000 &&
+             item.quantity is int && item.quantity >= 1 && item.quantity <= 100 &&
+             item.subtotal is number && item.subtotal > 0 && item.subtotal <= 50000 &&
+             isValidOptionalMediaUrl(item, 'image');
+    }
+
+    // Campos comunes validados en órdenes (tanto create como update)
+    function isValidOrderCommon(data, orderId) {
+      return hasRequiredFields(data, [
+               'orderNumber',
+               'clientName',
+               'clientPhone',
+               'items',
+               'totalUsd',
+               'deliveryMethod',
+               'paymentPreference',
+               'status',
+               'stockDeducted',
+               'createdAt'
+             ]) &&
+             (!('id' in data) || (isNonEmptyString(data.id, 1, 80) && data.id == orderId)) &&
+             isNonEmptyString(data.orderNumber, 5, 32) &&
+             isValidOptionalString(data, 'clientId', 0, 80) &&
+             isNonEmptyString(data.clientName, 2, 120) &&
+             (!('clientEmail' in data) ||
+              data.clientEmail == null ||
+              data.clientEmail == '' ||
+              isValidEmail(data.clientEmail)) &&
+             isNonEmptyString(data.clientPhone, 6, 30) &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 40 &&
+             isValidOrderItem(data.items[0]) &&
+             isValidOrderItem(data.items[data.items.size() - 1]) &&
+             data.totalUsd is number && data.totalUsd > 0 && data.totalUsd <= 50000 &&
+             isValidOptionalNumber(data, 'totalBsEstimate', 0, 50000000000) &&
+             isNonEmptyString(data.deliveryMethod, 2, 120) &&
+             isNonEmptyString(data.paymentPreference, 2, 80) &&
+             isValidOptionalBool(data, 'isGift') &&
+             isValidOptionalString(data, 'giftMessage', 0, 300) &&
+             isValidOptionalString(data, 'notes', 0, 500) &&
+             data.stockDeducted is bool &&
+             isValidDateOrTimestamp(data.createdAt);
+    }
+
+    // 5a. Validador estricto para creación pública de orden (checkout WhatsApp)
+    function isValidOrderCreate(data, orderId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'orderNumber',
+               'clientId',
+               'clientName',
+               'clientEmail',
+               'clientPhone',
+               'items',
+               'totalUsd',
+               'totalBsEstimate',
+               'deliveryMethod',
+               'paymentPreference',
+               'isGift',
+               'giftMessage',
+               'notes',
+               'status',
+               'stockDeducted',
+               'createdAt'
+             ]) &&
+             // Bloqueo explícito: el cliente público nunca puede inyectar guía ni transportista
+             !('trackingCode' in data) &&
+             !('trackingCarrier' in data) &&
+             isValidOrderCommon(data, orderId) &&
+             // Estado inicial bloqueado para evitar falsificación de pagos o descuentos de stock
+             data.status == 'sent_whatsapp' &&
+             data.stockDeducted == false;
+    }
+
+    // 5b. Validador para actualización administrativa de orden (orders/{orderId})
+    function isValidOrderUpdate(data, orderId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'orderNumber',
+               'clientId',
+               'clientName',
+               'clientEmail',
+               'clientPhone',
+               'items',
+               'totalUsd',
+               'totalBsEstimate',
+               'deliveryMethod',
+               'paymentPreference',
+               'isGift',
+               'giftMessage',
+               'notes',
+               'status',
+               'stockDeducted',
+               'createdAt',
+               'trackingCarrier',
+               'trackingCode',
+               'updatedAt'
+             ]) &&
+             isValidOrderCommon(data, orderId) &&
+             isValidOrderStatus(data.status) &&
+             isValidOptionalString(data, 'trackingCarrier', 0, 80) &&
+             isValidOptionalString(data, 'trackingCode', 0, 80) &&
+             isValidOptionalDateOrTimestamp(data, 'updatedAt');
+    }
+
+    // 6. Validador de rastreo público sin PII (orderTracking/{orderCode})
+    function isValidOrderTracking(data) {
+      return hasOnlyAllowedFields(data, [
+               'orderNumber',
+               'status',
+               'trackingCarrier',
+               'trackingCode',
+               'updatedAt'
+             ]) &&
+             hasRequiredFields(data, ['orderNumber', 'status', 'updatedAt']) &&
+             isNonEmptyString(data.orderNumber, 5, 32) &&
+             isValidOrderStatus(data.status) &&
+             isValidOptionalString(data, 'trackingCarrier', 0, 80) &&
+             isValidOptionalString(data, 'trackingCode', 0, 80) &&
+             isValidDateOrTimestamp(data.updatedAt);
+    }
+
+    // =========================================================================
+    // Collection Rules / Reglas por Colección
+    // =========================================================================
+
+    // 1. Administradores autorizados (admins/{uid})
+    //    - Solo el usuario autenticado puede verificar su propio documento (get).
+    //    - Prohibido listar o escribir desde el cliente: evita auto-promoción y enumeración.
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // 2. Configuración pública del catálogo (store/config)
+    //    - Lectura puntual (get) pública únicamente para el singleton 'config'.
+    //    - Listado y escritura reservados a administradores con esquema estricto sin contraseñas.
+    match /store/{docId} {
+      allow get: if docId == 'config' || isAdmin();
+      allow list: if isAdmin();
+      allow create: if docId == 'config' &&
+                       isAdmin() &&
+                       isValidStoreConfig(request.resource.data);
+      allow update: if docId == 'config' &&
+                       isAdmin() &&
+                       isValidStoreConfig(request.resource.data);
+      allow delete: if docId == 'config' && isAdmin();
+    }
+
+    // 3. Catálogo de productos (products/{productId})
+    //    - Público: solo productos activos (active == true). Los borradores/ocultos son invisibles.
+    //      NOTA: Las consultas públicas del cliente deben incluir `.where('active', '==', true)`.
+    //    - Escritura: solo administradores con validación completa en create y update.
+    match /products/{productId} {
+      allow get: if (resource != null && resource.data.active == true) || isAdmin();
+      allow list: if resource.data.active == true || isAdmin();
+      allow create: if isAdmin() &&
+                       isValidProduct(request.resource.data, productId);
+      allow update: if isAdmin() &&
+                       isValidProduct(request.resource.data, productId) &&
+                       (!('createdAt' in resource.data) ||
+                        ('createdAt' in request.resource.data &&
+                         request.resource.data.createdAt == resource.data.createdAt));
+      allow delete: if isAdmin();
+    }
+
+    // 4. Pedidos de clientes vía checkout WhatsApp (orders/{orderId})
+    //    - Contiene PII (nombre, teléfono, notas): lectura, listado, edición y borrado SOLO admin.
+    //    - Creación pública permitida únicamente con validación anti-abuso estricta:
+    //      claves exactas, estado bloqueado ('sent_whatsapp'), stockDeducted == false,
+    //      sin campos de guía de envío ni banderas administrativas.
+    match /orders/{orderId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidOrderCreate(request.resource.data, orderId);
+      allow update: if isAdmin() &&
+                       isValidOrderUpdate(request.resource.data, orderId) &&
+                       areImmutableFieldsUnchanged([
+                         'orderNumber',
+                         'clientName',
+                         'clientPhone',
+                         'items',
+                         'totalUsd',
+                         'createdAt'
+                       ]);
+      allow delete: if isAdmin();
+    }
+
+    // 5. Consulta pública de guías MRW / Zoom por código exacto (orderTracking/{orderCode})
+    //    - Contiene CERO PII (solo orderNumber, status, trackingCarrier, trackingCode, updatedAt).
+    //    - `get` público para consultar una orden conociendo el código exacto (ej. VALEN-1001).
+    //    - `list` bloqueado al público (solo admin) para impedir enumeración/scraping.
+    //    - Escritura exclusiva de administradores con validación de claves no-PII.
+    match /orderTracking/{orderCode} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidOrderTracking(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidOrderTracking(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['orderNumber']);
+      allow delete: if isAdmin();
+    }
+
+    // 6. Regla por defecto: denegar todo acceso a cualquier otra colección o subcolección
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

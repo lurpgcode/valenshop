@@ -17,6 +17,21 @@ import {
   resolveVerifiedWhatsappNumber,
 } from '../config/securityConfig';
 import { fetchOfficialBcvRate, msUntilNextBcvWindow } from '../services/bcvService';
+import {
+  isFirebaseConfigured,
+  firebaseSignInAdmin,
+  firebaseSignOutAdmin,
+  subscribeFirebaseAdminAuth,
+  subscribeProductsFromFirestore,
+  subscribeStoreConfigFromFirestore,
+  subscribeOrdersFromFirestore,
+  saveProductToFirestore,
+  deleteProductFromFirestore,
+  saveStoreConfigToFirestore,
+  createOrderInFirestore,
+  updateOrderInFirestore,
+  seedCatalogToFirestore,
+} from '../lib/firebase';
 
 const STORAGE_KEY = 'valen_shop_vzla_main3_v5';
 const PIN_UNLOCK_KEY = 'valen_shop_vzla_pin_unlocked_v3';
@@ -59,8 +74,10 @@ interface StoreContextValue {
   lockCatalogSession: () => void;
 
   // Admin Auth
-  loginAdmin: (email: string, password: string) => ActionResult;
-  logoutAdmin: () => void;
+  firebaseEnabled: boolean;
+  loginAdmin: (email: string, password: string) => Promise<ActionResult>;
+  logoutAdmin: () => Promise<void>;
+  pushLocalCatalogToFirebase: () => Promise<ActionResult<number>>;
 
   // Cart
   addToCart: (productId: string, variantId: string, quantity: number) => ActionResult;
@@ -176,8 +193,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const [guestProfile, setGuestProfile] = useState<GuestProfile>(() => loadGuestProfile());
   const [myOrderIds, setMyOrderIds] = useState<string[]>(() => loadMyOrderIds());
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(
-    () => localStorage.getItem(ADMIN_SESSION_KEY) === 'true'
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() =>
+    isFirebaseConfigured ? false : localStorage.getItem(ADMIN_SESSION_KEY) === 'true'
   );
   const [cart, setCart] = useState<CartItem[]>(() => loadCart());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -205,6 +222,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return next;
     });
   }, []);
+
+  // Firebase Auth listener + Real-time Cloud Firestore subscriptions
+  useEffect(() => {
+    if (!isFirebaseConfigured) return;
+    const unsubAuth = subscribeFirebaseAdminAuth((user, isOwner) => {
+      setIsAdminAuthenticated(Boolean(user && isOwner));
+    });
+    const unsubConfig = subscribeStoreConfigFromFirestore((remoteConfig) => {
+      setState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          ...remoteConfig,
+          whatsappNumber: resolveVerifiedWhatsappNumber(
+            remoteConfig.whatsappNumber ?? prev.settings.whatsappNumber
+          ),
+        },
+      }));
+    });
+    return () => {
+      unsubAuth();
+      unsubConfig();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured) return;
+    const unsubProducts = subscribeProductsFromFirestore(isAdminAuthenticated, (remoteProducts) => {
+      if (remoteProducts.length === 0) return; // Keep initial local catalog visible until first cloud seed
+      setState((prev) => ({
+        ...prev,
+        products: remoteProducts,
+      }));
+    });
+    const unsubOrders = isAdminAuthenticated
+      ? subscribeOrdersFromFirestore((remoteOrders) => {
+          setState((prev) => ({
+            ...prev,
+            orders: remoteOrders,
+          }));
+        })
+      : () => {};
+
+    return () => {
+      unsubProducts();
+      unsubOrders();
+    };
+  }, [isAdminAuthenticated]);
 
   // Cross-tab live sync (/admin -> storefront)
   useEffect(() => {
@@ -392,9 +457,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPinUnlocked(false);
   }, []);
 
-  // Admin Auth with brute-force lockout protection
+  // Admin Auth (Firebase Auth server-side hashed passwords when configured, local lockout fallback)
   const loginAdmin = useCallback(
-    (email: string, password: string): ActionResult => {
+    async (email: string, password: string): Promise<ActionResult> => {
+      if (isFirebaseConfigured) {
+        const res = await firebaseSignInAdmin(email, password);
+        if (!res.ok) {
+          return { ok: false, error: res.error ?? 'Acceso denegado.' };
+        }
+        setIsAdminAuthenticated(true);
+        notify(`Bienvenida al Panel de ${state.settings.brandName} (Firebase) 💗`);
+        return { ok: true };
+      }
+
       try {
         const rawLock = localStorage.getItem(ADMIN_LOCKOUT_KEY);
         const lockState = rawLock
@@ -442,11 +517,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [state.settings.adminEmail, state.settings.adminPassword, state.settings.brandName, notify]
   );
 
-  const logoutAdmin = useCallback(() => {
+  const logoutAdmin = useCallback(async () => {
+    if (isFirebaseConfigured) {
+      await firebaseSignOutAdmin();
+    }
     localStorage.removeItem(ADMIN_SESSION_KEY);
     setIsAdminAuthenticated(false);
     notify('Sesión de administración cerrada.', 'info');
   }, [notify]);
+
+  const pushLocalCatalogToFirebase = useCallback(async (): Promise<ActionResult<number>> => {
+    if (!isFirebaseConfigured) {
+      return { ok: false, error: 'Firebase no está configurado todavía.' };
+    }
+    try {
+      const count = await seedCatalogToFirestore(state.products, state.settings);
+      notify(`¡Listo! Se subieron ${count} productos a Cloud Firestore.`);
+      return { ok: true, data: count };
+    } catch {
+      const err = 'No se pudo subir a Firestore. Verifica las reglas y tu UID en la colección admins.';
+      notify(err, 'error');
+      return { ok: false, error: err };
+    }
+  }, [state.products, state.settings, notify]);
 
   // Cart
   const getCartQuantityForVariant = useCallback(
@@ -614,6 +707,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         orders: [newOrder, ...prev.orders],
       }));
+      if (isFirebaseConfigured) {
+        createOrderInFirestore(newOrder).catch(() => {
+          // Local order already preserved
+        });
+      }
       setCart([]);
       notify(`Pedido ${newOrder.orderNumber} listo. Abriendo WhatsApp Business...`);
       return { ok: true, data: newOrder };
@@ -632,7 +730,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ? prev.products.map((prod) => {
               const matchingItems = order.items.filter((i) => i.productId === prod.id);
               if (matchingItems.length === 0) return prod;
-              return {
+              const updatedProd = {
                 ...prod,
                 variants: prod.variants.map((v) => {
                   const ordered = matchingItems.find((i) => i.variantId === v.id);
@@ -640,17 +738,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   return { ...v, stock: Math.max(0, v.stock - ordered.quantity) };
                 }),
               };
+              if (isFirebaseConfigured) saveProductToFirestore(updatedProd).catch(() => {});
+              return updatedProd;
             })
           : prev.products;
+
+        const updatedOrder = { ...order, status, stockDeducted: order.stockDeducted || shouldDeduct };
+        if (isFirebaseConfigured) updateOrderInFirestore(updatedOrder).catch(() => {});
 
         return {
           ...prev,
           products: nextProducts,
-          orders: prev.orders.map((o) =>
-            o.id === orderId
-              ? { ...o, status, stockDeducted: o.stockDeducted || shouldDeduct }
-              : o
-          ),
+          orders: prev.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
         };
       });
       notify(
@@ -666,16 +765,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (orderId: string, carrier: string, code: string) => {
       persistState((prev) => ({
         ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId
-            ? {
-                ...o,
-                trackingCarrier: carrier.trim() || undefined,
-                trackingCode: code.trim() || undefined,
-                status: code.trim() ? 'shipped' : o.status,
-              }
-            : o
-        ),
+        orders: prev.orders.map((o) => {
+          if (o.id !== orderId) return o;
+          const updated = {
+            ...o,
+            trackingCarrier: carrier.trim() || undefined,
+            trackingCode: code.trim() || undefined,
+            status: code.trim() ? ('shipped' as OrderStatus) : o.status,
+          };
+          if (isFirebaseConfigured) updateOrderInFirestore(updated).catch(() => {});
+          return updated;
+        }),
       }));
       notify('Guía de envío guardada y visible para el cliente.');
     },
@@ -690,9 +790,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const categories = prev.settings.categories.includes(product.category)
           ? prev.settings.categories
           : [...prev.settings.categories, product.category];
+        const nextSettings = { ...prev.settings, categories };
+        if (isFirebaseConfigured) {
+          saveProductToFirestore(product).catch(() => {});
+          saveStoreConfigToFirestore(nextSettings).catch(() => {});
+        }
         return {
           ...prev,
-          settings: { ...prev.settings, categories },
+          settings: nextSettings,
           products: exists
             ? prev.products.map((p) => (p.id === product.id ? product : p))
             : [product, ...prev.products],
@@ -709,6 +814,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         products: prev.products.filter((p) => p.id !== productId),
       }));
+      if (isFirebaseConfigured) deleteProductFromFirestore(productId).catch(() => {});
       setCart((prev) => prev.filter((i) => i.productId !== productId));
       notify('Producto eliminado del catálogo.', 'info');
     },
@@ -719,9 +825,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (productId: string) => {
       persistState((prev) => ({
         ...prev,
-        products: prev.products.map((p) =>
-          p.id === productId ? { ...p, active: !p.active } : p
-        ),
+        products: prev.products.map((p) => {
+          if (p.id !== productId) return p;
+          const updated = { ...p, active: !p.active };
+          if (isFirebaseConfigured) saveProductToFirestore(updated).catch(() => {});
+          return updated;
+        }),
       }));
     },
     [persistState]
@@ -733,12 +842,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         products: prev.products.map((p) => {
           if (p.id !== productId) return p;
-          return {
+          const updated = {
             ...p,
             variants: p.variants.map((v) =>
               v.id === variantId ? { ...v, stock: Math.max(0, v.stock + delta) } : v
             ),
           };
+          if (isFirebaseConfigured) saveProductToFirestore(updated).catch(() => {});
+          return updated;
         }),
       }));
     },
@@ -834,9 +945,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (sanitizedPartial.heroImageUrl && !isSafeMediaUrl(sanitizedPartial.heroImageUrl)) {
           delete sanitizedPartial.heroImageUrl;
         }
+        const nextSettings = { ...prev.settings, ...sanitizedPartial };
+        if (isFirebaseConfigured) saveStoreConfigToFirestore(nextSettings).catch(() => {});
         return {
           ...prev,
-          settings: { ...prev.settings, ...sanitizedPartial },
+          settings: nextSettings,
         };
       });
       notify('Configuración guardada.');
@@ -919,8 +1032,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         dismissToast,
         unlockWithPin,
         lockCatalogSession,
+        firebaseEnabled: isFirebaseConfigured,
         loginAdmin,
         logoutAdmin,
+        pushLocalCatalogToFirebase,
         addToCart,
         updateCartQuantity,
         removeFromCart,

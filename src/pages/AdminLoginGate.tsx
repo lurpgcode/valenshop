@@ -5,17 +5,25 @@ import { BrandMark } from '../components/BrandMark';
 import { SECURITY_CONFIG } from '../config/securityConfig';
 
 export const AdminLoginGate: React.FC = () => {
-  const { state, loginAdmin } = useStore();
-  const [email, setEmail] = useState(SECURITY_CONFIG.isProduction ? '' : state.settings.adminEmail);
+  const { state, firebaseEnabled, loginAdmin } = useStore();
+  const [email, setEmail] = useState(
+    SECURITY_CONFIG.isProduction || firebaseEnabled ? '' : state.settings.adminEmail
+  );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = loginAdmin(email, password);
-    if (!res.ok) setError(res.error ?? 'Acceso denegado.');
+    setSubmitting(true);
+    try {
+      const res = await loginAdmin(email, password);
+      if (!res.ok) setError(res.error ?? 'Acceso denegado.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -78,13 +86,21 @@ export const AdminLoginGate: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full py-3.5 rounded-xl bg-[#D95B87] hover:bg-[#BA426C] text-white text-sm font-semibold transition-colors cursor-pointer"
+            disabled={submitting}
+            className="w-full py-3.5 rounded-xl bg-[#D95B87] hover:bg-[#BA426C] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
           >
-            Entrar al panel de carga
+            {submitting ? 'Verificando acceso...' : 'Entrar al panel de carga'}
           </button>
         </form>
 
-        {!SECURITY_CONFIG.isProduction && (
+        {firebaseEnabled && (
+          <div className="mt-5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 text-center font-medium">
+            🔒 Protegido con Firebase Authentication (contraseña cifrada en servidor · proyecto{' '}
+            <strong>valenshopweb</strong>)
+          </div>
+        )}
+
+        {!SECURITY_CONFIG.isProduction && !firebaseEnabled && (
           <div className="mt-6 p-4 rounded-2xl bg-[#FDEEF3] border border-[#F3CEDD] text-xs text-[#6B3A4E] space-y-2">
             <div className="font-semibold uppercase tracking-wider text-[10px] text-[#BA426C]">
               Credenciales demo (solo modo local)

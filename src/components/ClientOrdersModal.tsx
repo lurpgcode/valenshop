@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   MessageCircle,
@@ -16,6 +16,7 @@ import { useStore } from '../context/StoreContext';
 import { OrderStatus } from '../types/store';
 import { formatUsd } from '../utils/imageUtils';
 import { buildWhatsappOrderUrl } from '../utils/whatsapp';
+import { isFirebaseConfigured, lookupOrderTrackingInFirestore } from '../lib/firebase';
 
 interface ClientOrdersModalProps {
   open: boolean;
@@ -54,6 +55,34 @@ export const ClientOrdersModal: React.FC<ClientOrdersModalProps> = ({ open, onCl
   const { state, myOrderIds, notify } = useStore();
   const [lookupQuery, setLookupQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [remoteTracking, setRemoteTracking] = useState<{
+    orderNumber: string;
+    status: OrderStatus;
+    trackingCarrier?: string;
+    trackingCode?: string;
+    updatedAt?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!open || !isFirebaseConfigured) {
+      setRemoteTracking(null);
+      return;
+    }
+    const clean = lookupQuery.trim().replace(/^#/, '').toUpperCase();
+    if (!clean.startsWith('VALEN-') || clean.length < 9) {
+      setRemoteTracking(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const found = await lookupOrderTrackingInFirestore(clean);
+      if (!cancelled) setRemoteTracking(found);
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, lookupQuery]);
 
   const visibleOrders = useMemo(() => {
     const q = lookupQuery.trim().toLowerCase();
@@ -124,7 +153,59 @@ export const ClientOrdersModal: React.FC<ClientOrdersModalProps> = ({ open, onCl
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 pt-3 space-y-4">
-          {visibleOrders.length === 0 ? (
+          {remoteTracking && visibleOrders.length === 0 && (
+            <div className="bg-white rounded-2xl border border-[#F2DCE4] p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#FDEEF3]">
+                <span className="font-bold text-sm text-[#23191E]">
+                  {remoteTracking.orderNumber}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                    STATUS_META[remoteTracking.status].color
+                  }`}
+                >
+                  {STATUS_META[remoteTracking.status].icon}
+                  {STATUS_META[remoteTracking.status].label}
+                </span>
+              </div>
+              {remoteTracking.trackingCode ? (
+                <div className="p-3.5 rounded-xl bg-[#FDEEF3] border border-[#F3CEDD] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <Truck className="w-4 h-4 text-[#BA426C] shrink-0" />
+                    <div className="text-xs">
+                      <span className="text-[#76626B] block">
+                        Guía de envío ({remoteTracking.trackingCarrier || 'Encomienda'}):
+                      </span>
+                      <span className="font-mono font-bold text-sm text-[#23191E]">
+                        {remoteTracking.trackingCode}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyTracking(remoteTracking.orderNumber, remoteTracking.trackingCode!)
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-[#EBC0D1] text-xs font-semibold text-[#23191E] hover:bg-[#FFF8FA] cursor-pointer"
+                  >
+                    {copiedId === remoteTracking.orderNumber ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    {copiedId === remoteTracking.orderNumber ? 'Copiada' : 'Copiar guía'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-[#76626B]">
+                  Tu pedido está registrado. Apenas despachemos por MRW o Zoom verás tu número de
+                  guía aquí.
+                </p>
+              )}
+            </div>
+          )}
+
+          {visibleOrders.length === 0 && !remoteTracking ? (
             <div className="py-12 text-center space-y-2">
               <Package className="w-10 h-10 text-[#D95B87] mx-auto" />
               <p className="font-editorial text-xl font-bold">

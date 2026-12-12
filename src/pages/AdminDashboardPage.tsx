@@ -57,6 +57,8 @@ export const AdminDashboardPage: React.FC = () => {
     updateOrderTracking,
     updateSettings,
     refreshBcvRate,
+    firebaseEnabled,
+    pushLocalCatalogToFirebase,
     exportStoreJson,
     importStoreJson,
     resetDemoData,
@@ -1183,11 +1185,25 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
 
               <div className="bg-white rounded-2xl border border-[#F2DCE4] p-6 space-y-3">
-                <h3 className="text-xl font-editorial font-bold">Respaldo de catálogo local</h3>
+                <h3 className="text-xl font-editorial font-bold">
+                  {firebaseEnabled ? 'Base de datos Firebase (valenshopweb)' : 'Respaldo de catálogo local'}
+                </h3>
                 <p className="text-xs text-[#76626B]">
-                  Exporta tu catálogo en JSON o restablece los productos de ejemplo de Valen Shop.
+                  {firebaseEnabled
+                    ? 'Tus cambios se guardan en tiempo real en Cloud Firestore. Usa el botón de abajo una sola vez para subir los productos iniciales a la nube.'
+                    : 'Exporta tu catálogo en JSON o restablece los productos de ejemplo de Valen Shop.'}
                 </p>
                 <div className="flex flex-wrap gap-2">
+                  {firebaseEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => pushLocalCatalogToFirebase()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D95B87] hover:bg-[#BA426C] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Subir catálogo inicial a Firestore (
+                      {state.products.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleExportBackup}
