@@ -1,0 +1,55 @@
+name: CI & Auto-Deploy Firebase Rules
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-check:
+    name: Verificar compilación (TypeScript + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Compilar proyecto
+        run: npm run build
+
+  deploy-firestore-rules:
+    name: Desplegar reglas de Firestore a valenshopweb
+    needs: build-check
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' }}
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verificar secreto de Firebase y desplegar reglas
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_VALENSHOPWEB }}
+        run: |
+          if [ -z "$FIREBASE_SA" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_VALENSHOPWEB no está configurado aún en GitHub Secrets. Omitiendo despliegue automático de reglas."
+            exit 0
+          fi
+          echo "$FIREBASE_SA" > /tmp/firebase-sa.json
+          GOOGLE_APPLICATION_CREDENTIALS=/tmp/firebase-sa.json npx -y firebase-tools@latest deploy --only firestore:rules --project valenshopweb --non-interactive
+          rm -f /tmp/firebase-sa.json
