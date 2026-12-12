@@ -203,6 +203,8 @@ service cloud.firestore {
                (url.size() <= 300 &&
                 !url.matches(".*\\.\\..*") &&
                 url.matches("^/(images|stock)/[a-zA-Z0-9._%/-]+$")) ||
+               (url.size() <= 220 &&
+                url.matches("^/api/tg-file\\?id=[A-Za-z0-9_-]{16,180}$")) ||
                (url.size() <= 2048 && url.matches("^https://.+")) ||
                (url.size() <= 350000 && url.matches("^data:image/(jpeg|jpg|png|webp);base64,.*"))
              );

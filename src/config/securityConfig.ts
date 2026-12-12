@@ -100,6 +100,7 @@ export function isSafeMediaUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/stock/') || trimmed.startsWith('/images/')) return true;
+  if (/^\/api\/tg-file\?id=[A-Za-z0-9_-]{16,180}$/.test(trimmed)) return true;
   if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
