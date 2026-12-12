@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --color-valen-pink: #F4A6C1;
+  --color-valen-rose: #C84B78;
+  --color-valen-rose-dark: #A93761;
+  --color-valen-blush: #FDF9FA;
+  --color-valen-soft: #FBEFF3;
+  --color-valen-border: #EFE0E6;
+  --color-valen-ink: #1F151A;
+  --color-valen-muted: #725E67;
+  --color-valen-gold: #BF8E4A;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-valen-blush);
+    color: var(--color-valen-ink);
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-editorial {
+    font-family: var(--font-serif);
+  }
+}
+
+/* Purposeful, snappy motion curves (Emil Kowalski deceleration curve) */
+@keyframes backdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheetSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes drawerSlideLeft {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes floatBarRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes toastPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.anim-backdrop {
+  animation: backdropFade 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-sheet {
+  animation: sheetSlideUp 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-drawer {
+  animation: drawerSlideLeft 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-float-bar {
+  animation: floatBarRise 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-toast {
+  animation: toastPop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.press-tactile {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, border-color 180ms ease, box-shadow 200ms ease;
+}
+
+.press-tactile:active {
+  transform: scale(0.97);
+}
+
+/* Clean hidden scrollbars for horizontal touch rails */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #E7CAD5;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C84B78;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-backdrop,
+  .anim-sheet,
+  .anim-drawer,
+  .anim-float-bar,
+  .anim-toast {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}
